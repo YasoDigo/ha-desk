@@ -15,8 +15,9 @@
 - **Light panel**: brightness, colour temperature and colour. The tile shows the light's real colour.
 - **Sensors page** with per-type icons and colours, plus history charts. PC sensors (CPU, RAM, disk, network) are recognised by name.
 - **Command palette** (global shortcut, Wox style): search entities, toggle them, or type a sentence and send it to Home Assistant **Assist**.
-- **Notification rules**: raise a Windows notification when a state changes or crosses a threshold. Notifications sent from HA to the app's mobile_app device show up as Windows notifications too.
+- **Notification rules**: raise a Windows notification when a state changes or crosses a threshold. Notifications sent from HA to the app's mobile_app device show up as Windows notifications too, and HA's own notification bell can be mirrored to Windows.
 - **Rooms**: tiles can follow Home Assistant areas.
+- **Backup address**: if the primary URL does not answer, the app switches to the backup one and returns to the primary when it is reachable again. A *Reconnect* button restarts the connection by hand.
 - Dark, light and system theme with accent colours, Turkish and English UI, autostart, pin on top.
 - Your token is stored in **Windows Credential Manager**, not in a file.
 
@@ -30,7 +31,7 @@
 
 ## Install
 
-1. Download the latest installer (`ha-desk_x.y.z_x64-setup.exe`) from [Releases](../../releases).
+1. Download the latest installer (`..._x64-setup.exe`) from [Releases](../../releases).
 2. Run it. The installer is **not code-signed yet**, so Windows SmartScreen may warn you: choose *More info*, then *Run anyway*. You can compare the file with `SHA256SUMS.txt` from the release page.
 
 ## First-time setup
@@ -55,7 +56,7 @@ Stack: Tauri 2, Svelte 5, TypeScript. The app talks to Home Assistant over its W
 
 ## Releases
 
-Pushing a tag such as `v0.1.0` runs `.github/workflows/release.yml`. It builds the Windows installer and attaches it, together with `SHA256SUMS.txt`, to a draft release.
+Pushing a tag such as `v0.2.0` runs `.github/workflows/release.yml`. It builds the Windows installer and attaches it, together with `SHA256SUMS.txt`, to a draft release.
 
 ## License
 

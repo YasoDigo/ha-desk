@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ha-desk",
-  "version": "0.1.0",
+  "productName": "HA Desk",
+  "mainBinaryName": "ha-desk",
+  "version": "0.2.0",
   "identifier": "com.yasodigo.ha-desk",
   "build": {
     "beforeDevCommand": "npm run dev",

@@ -95,6 +95,19 @@
     }
   }
 
+  // Kayıtlı adres ve token ile bağlantıyı kapatıp baştan kurar (taslak alanlar değil, kayıtlı ayar)
+  async function reconnect() {
+    try {
+      const t = (await invoke("get_token")) as string | null;
+      const c = $settings.connection;
+      const urls = [c.primaryUrl, c.fallbackUrl].map((u) => u.trim()).filter(Boolean);
+      if (t && urls.length) ha.connect(urls, t);
+      else lastError.set(tn(urls.length ? "main.tokenInvalid" : "ha.noAddress"));
+    } catch (e) {
+      lastError.set(String(e));
+    }
+  }
+
   async function forgetToken() {
     ha.disconnect();
     await invoke("delete_token");
@@ -351,7 +364,18 @@
               </label>
               <div class="row">
                 <button class="primary" on:click={saveConnection}>{$t("conn.saveConnect")}</button>
-                {#if hasToken}<button on:click={forgetToken}>{$t("conn.deleteToken")}</button>{/if}
+                {#if hasToken}
+                  <button on:click={forgetToken}>{$t("conn.deleteToken")}</button>
+                  <button
+                    class="reconnect round"
+                    class:spin={$status === "connecting"}
+                    on:click={reconnect}
+                    title={$t("conn.reconnect") + " — " + $t("conn.reconnectHint")}
+                    aria-label={$t("conn.reconnect")}
+                  >
+                    <Icon name="refresh" size={16} />
+                  </button>
+                {/if}
               </div>
             </div>
             <p class="state">{$t("conn.status", { status: $t(`status.${$status}`) })}{#if $activeUrl}&nbsp;·&nbsp;{$activeUrl}{/if}</p>
@@ -478,6 +502,11 @@
         {$t("main.checkSettings")}
       </p>
       {#if $lastError}<p class="err">{$lastError}</p>{/if}
+      {#if hasToken}
+        <button class="reconnect" class:spin={$status === "connecting"} on:click={reconnect}>
+          <Icon name="refresh" size={14} />{$t("conn.reconnect")}
+        </button>
+      {/if}
     {:else if picking}
       <div class="picker">
         <div class="prow">
@@ -656,6 +685,17 @@
   .sw.custom { cursor: pointer; background: conic-gradient(#e5736f, #e8c35c, #6fcf97, #5cb7e8, #a78bfa, #e5736f); }
   .sw.custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; padding: 0; }
   .row { display: flex; gap: 8px; }
+  /* Yeniden bağlan: vurgu renkli halka; bağlanırken ikon döner */
+  .reconnect {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; align-self: flex-start;
+    color: var(--accent-text);
+    background: color-mix(in srgb, var(--accent) 14%, var(--raised));
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  .reconnect:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 26%, var(--raised)); }
+  .reconnect.round { margin-left: auto; width: 34px; height: 34px; padding: 0; border-radius: 50%; align-self: center; }
+  .reconnect.spin :global(svg) { animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   .state { font-size: 12px; color: var(--muted); margin: 0; word-break: break-all; }
 
   .sc .icon { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; }

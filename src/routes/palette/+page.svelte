@@ -359,6 +359,8 @@
       if (key !== connKey || $status === "auth_failed") {
         connKey = key;
         ha.connect(urls, token);
+      } else if ($status !== "connected") {
+        ha.kick(); // geri sayım bekliyorsa palet açılınca hemen dene
       }
     } catch (e) {
       note = String(e);

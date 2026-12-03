@@ -15,8 +15,9 @@
 - **Işık paneli**: parlaklık, renk sıcaklığı ve renk; kutucuk ışığın gerçek rengini gösterir.
 - Türe göre ikon ve renkli **sensör sayfası**, geçmiş grafikleri. Bilgisayar sensörleri (işlemci, RAM, disk, ağ) adından tanınır.
 - **Komut paleti** (global kısayol, Wox tarzı): cihaz ara, aç/kapat ya da bir cümle yazıp Home Assistant **Assist**'e gönder.
-- **Bildirim kuralları**: durum değişince veya eşik aşılınca Windows bildirimi. HA'dan uygulamanın mobile_app cihazına giden bildirimler de Windows bildirimi olarak görünür.
+- **Bildirim kuralları**: durum değişince veya eşik aşılınca Windows bildirimi. HA'dan uygulamanın mobile_app cihazına giden bildirimler de Windows bildirimi olarak görünür; HA'nın zil bildirimleri de Windows'a yansıtılabilir.
 - **Odalar**: kutucuklar Home Assistant alanlarını (area) izleyebilir.
+- **Yedek adres**: birincil adres cevap vermezse uygulama yedeğe geçer, birincil yeniden erişilebilir olunca ona döner. *Yeniden bağlan* düğmesi bağlantıyı elle baştan kurar.
 - Koyu / açık / sistem teması ve vurgu renkleri, Türkçe ve İngilizce arayüz, otomatik başlatma, üstte sabitleme.
 - Token dosyada değil, **Windows Kimlik Bilgisi Yöneticisi**'nde saklanır.
 
@@ -30,7 +31,7 @@
 
 ## Kurulum
 
-1. [Releases](../../releases) sayfasından son kurulum dosyasını (`ha-desk_0.1.0_x64-setup.exe`) indir.
+1. [Releases](../../releases) sayfasından son kurulum dosyasını (`..._x64-setup.exe`) indir.
 2. Çalıştır. Kurulum dosyası **henüz imzalı değil**, bu yüzden SmartScreen uyarabilir: *Daha fazla bilgi → Yine de çalıştır*. Dosyayı sürüm sayfasındaki `SHA256SUMS.txt` ile karşılaştırabilirsin.
 
 ## İlk kurulum
@@ -55,7 +56,7 @@ Teknoloji: Tauri 2, Svelte 5, TypeScript. Uygulama Home Assistant ile WebSocket 
 
 ## Sürüm yayınlama
 
-`v0.1.0` gibi bir etiket gönder; `.github/workflows/release.yml` Windows kurulum dosyasını derler ve `SHA256SUMS.txt` ile birlikte taslak sürüme ekler.
+`v0.2.0` gibi bir etiket gönder; `.github/workflows/release.yml` Windows kurulum dosyasını derler ve `SHA256SUMS.txt` ile birlikte taslak sürüme ekler.
 
 ## Lisans
 

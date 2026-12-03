@@ -1,9 +1,10 @@
 import { get, writable } from "svelte/store";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { fetch as httpFetch } from "@tauri-apps/plugin-http";
 import { ha, status, activeUrl } from "./ha";
 import { settings, mobile } from "./config";
-import { notify } from "./notify";
+import { notify, toPlain } from "./notify";
 import { tn } from "./i18n/core";
 
 // HA'ya "mobil uygulama" olarak kaydolur: otomasyonlar notify.mobile_app_ha_desk ile
@@ -12,7 +13,6 @@ import { tn } from "./i18n/core";
 
 export const DEVICE_NAME = "HA Desk";
 export const SERVICE = "notify.mobile_app_ha_desk";
-const APP_VERSION = "0.1.0";
 
 // push mesajı olmayan, uygulamaya yönelik komutlar
 const COMMANDS = new Set(["clear_notification", "request_location_update", "remove_channels"]);
@@ -56,7 +56,7 @@ async function doRegister(): Promise<string> {
       device_id: deviceId,
       app_id: "com.yasodigo.ha-desk",
       app_name: "HA Desk",
-      app_version: APP_VERSION,
+      app_version: await getVersion().catch(() => ""), // tauri.conf.json'daki sürüm
       device_name: DEVICE_NAME,
       manufacturer: "HA Desk",
       model: "Windows",
@@ -80,18 +80,11 @@ async function doRegister(): Promise<string> {
 function onPush(ev: any) {
   const n = get(settings).notifications;
   if (!n.enabled || !n.receive) return;
-  const message = typeof ev?.message === "string" ? ev.message : "";
-  if (!message || COMMANDS.has(message) || message.startsWith("command_")) return;
-  notify(typeof ev.title === "string" && ev.title ? ev.title : DEVICE_NAME, message);
+  const raw = typeof ev?.message === "string" ? ev.message.trim() : "";
+  if (!raw || COMMANDS.has(raw) || raw.startsWith("command_")) return;
+  const title = typeof ev.title === "string" ? toPlain(ev.title, 120) : "";
+  notify(title || DEVICE_NAME, toPlain(raw));
 }
-
-// Markdown işaretlerini sadeleştirir, çok uzun metni keser
-const plain = (s: string) =>
-  s
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/[*`#>]/g, "")
-    .trim()
-    .slice(0, 400);
 
 function onBell(ev: any, seen: Set<string>) {
   const n = get(settings).notifications;
@@ -109,8 +102,8 @@ function onBell(ev: any, seen: Set<string>) {
   if (ev?.type !== "added" && ev?.type !== "updated") return;
   for (const [id, item] of Object.entries(list)) {
     seen.add(id);
-    const message = plain(String(item?.message ?? ""));
-    const title = plain(String(item?.title ?? ""));
+    const message = toPlain(String(item?.message ?? ""));
+    const title = toPlain(String(item?.title ?? ""), 120);
     if (!message && !title) continue;
     notify(title || tn("hn.ha"), message || title);
   }
@@ -213,6 +206,13 @@ export function startMobile() {
     if (k === lastKey) return;
     lastKey = k;
     apply();
+  });
+  // Bağlantı kopunca abonelikler de gider: panel "dinleniyor" göstermesin, yarım kalan kurulum iptal
+  status.subscribe((s) => {
+    if (s === "connected") return;
+    gen++;
+    stops = [];
+    setInfo({ push: "off", pushErr: "", mirror: "off", mirrorErr: "" });
   });
   if (get(status) === "connected") apply();
 }

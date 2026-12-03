@@ -26,6 +26,15 @@ function toWsUrl(base: string): string {
   return base.replace(/^http/i, "ws") + "/api/websocket"; // http -> ws, https -> wss
 }
 
+// Açılış + kimlik doğrulama bu sürede bitmezse adres "ulaşılamaz" sayılır ve sıradakine geçilir.
+// (Ulaşılamayan bir adrese WebSocket bazen dakikalarca "bağlanıyor"da asılı kalabiliyor.)
+const CONNECT_TIMEOUT_MS = 8000;
+const PING_EVERY_MS = 30000;
+const PING_TIMEOUT_MS = 10000;
+// Yedek adresteyken birincil adres bu aralıkla yoklanır; açılınca ona geri dönülür
+const PROBE_EVERY_MS = 60000;
+const PROBE_TIMEOUT_MS = 5000;
+
 class HaClient {
   private ws: WebSocket | null = null;
   private bases: string[] = [];
@@ -36,7 +45,10 @@ class HaClient {
   private pending = new Map<number, Pending>();
   private retry = 0;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private attemptTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private probeTimer: ReturnType<typeof setInterval> | null = null;
+  private probeWs: WebSocket | null = null;
   private wanted = false;
 
   onRename: ((oldId: string, newId: string) => void) | null = null;
@@ -52,6 +64,8 @@ class HaClient {
     this.bases = urls.map((u) => u.trim()).filter(Boolean).map(normalize);
     if (this.bases.length === 0) {
       lastError.set(tn("ha.noAddress"));
+      status.set("disconnected");
+      activeUrl.set("");
       return;
     }
     this.token = token.trim();
@@ -59,6 +73,23 @@ class HaClient {
     this.retry = 0;
     this.idx = 0;
     lastError.set("");
+    this.open();
+  }
+
+  // Ayarlardaki "Yeniden bağlan": bağlantıyı kapatıp birincil adresten baştan dener.
+  // Daha önce hiç connect() çağrılmadıysa false döner.
+  reconnect(): boolean {
+    if (this.bases.length === 0 || !this.token) return false;
+    this.connect(this.bases, this.token);
+    return true;
+  }
+
+  // Bekleyen bir yeniden deneme varsa beklemeden şimdi dener (ağ geri geldi, pencere açıldı vb.)
+  kick() {
+    if (!this.wanted || !this.retryTimer) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.retry = 0;
     this.open();
   }
 
@@ -125,13 +156,18 @@ class HaClient {
   }
 
   private teardown() {
+    if (this.attemptTimer) clearTimeout(this.attemptTimer);
+    this.attemptTimer = null;
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.pingTimer = null;
+    this.stopProbe();
     const ws = this.ws;
     this.ws = null;
     if (ws) {
       ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
-      ws.close();
+      try {
+        ws.close();
+      } catch {}
     }
     for (const p of this.pending.values()) p.reject(new Error(tn("ha.closed")));
     this.pending.clear();
@@ -139,6 +175,11 @@ class HaClient {
   }
 
   private open() {
+    // Önceki soket (varsa) tamamen kapansın: iki soket aynı anda yaşarsa birinin
+    // kapanışı diğerini düşürüyordu
+    this.teardown();
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     this.authed = false;
     status.set("connecting");
     const base = this.bases[this.idx];
@@ -151,24 +192,106 @@ class HaClient {
       return;
     }
     this.ws = ws;
-    ws.onmessage = (ev) => this.onMessage(JSON.parse(ev.data));
-    ws.onerror = () => lastError.set(tn("ha.cantConnect", { url: base }));
-    ws.onclose = () => {
-      this.teardown();
-      if (this.wanted) this.scheduleRetry();
+    this.attemptTimer = setTimeout(() => {
+      if (this.ws !== ws || this.authed) return;
+      lastError.set(tn("ha.timeout", { url: base }));
+      this.fail(ws);
+    }, CONNECT_TIMEOUT_MS);
+    ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
+      let msg: any;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      this.onMessage(msg);
     };
+    ws.onerror = () => {
+      if (this.ws === ws && !this.authed) lastError.set(tn("ha.cantConnect", { url: base }));
+    };
+    ws.onclose = () => this.fail(ws);
+  }
+
+  // Bu soket bitti: temizle ve (istenmişse) yeniden dene. Aynı soket için birden çok yoldan
+  // (kapanış, ping, zaman aşımı) gelse de yalnızca ilki işlenir.
+  private fail(ws: WebSocket) {
+    if (this.ws !== ws) return;
+    this.teardown();
+    this.scheduleRetry();
   }
 
   private scheduleRetry() {
     if (!this.wanted) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
     status.set("disconnected");
     activeUrl.set("");
     // Bağlantı hiç kurulamadıysa sıradaki adrese geç; kurulup koptuysa baştan (birincil) dene.
     this.idx = this.authed ? 0 : (this.idx + 1) % this.bases.length;
+    this.authed = false;
     const wrapped = this.idx === 0;
     const delay = wrapped ? Math.min(30000, 1000 * 2 ** this.retry) : 300;
     if (wrapped) this.retry++;
-    this.retryTimer = setTimeout(() => this.open(), delay);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.open();
+    }, delay);
+  }
+
+  // Yedek adresteyken birincil adresi arada bir yoklar; cevap verirse ona geçer
+  private startProbe() {
+    this.stopProbe();
+    if (this.idx === 0 || this.bases.length < 2) return;
+    this.probeTimer = setInterval(() => this.probe(), PROBE_EVERY_MS);
+  }
+
+  private stopProbe() {
+    if (this.probeTimer) clearInterval(this.probeTimer);
+    this.probeTimer = null;
+    const p = this.probeWs;
+    this.probeWs = null;
+    if (p) {
+      p.onopen = p.onmessage = p.onerror = p.onclose = null;
+      try {
+        p.close();
+      } catch {}
+    }
+  }
+
+  private probe() {
+    if (this.probeWs || !this.authed || this.idx === 0) return;
+    let p: WebSocket;
+    try {
+      p = new WebSocket(toWsUrl(this.bases[0]));
+    } catch {
+      return;
+    }
+    this.probeWs = p;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const done = (ok: boolean) => {
+      if (timer) clearTimeout(timer);
+      if (this.probeWs !== p) return;
+      this.probeWs = null;
+      p.onopen = p.onmessage = p.onerror = p.onclose = null;
+      try {
+        p.close();
+      } catch {}
+      if (ok && this.wanted && this.authed && this.idx !== 0) {
+        this.idx = 0;
+        this.retry = 0;
+        this.open();
+      }
+    };
+    timer = setTimeout(() => done(false), PROBE_TIMEOUT_MS);
+    // HA, kimlik doğrulamadan önce "auth_required" gönderir: bu, sunucunun gerçekten açık olduğunu gösterir
+    p.onmessage = (ev) => {
+      try {
+        done(JSON.parse(ev.data)?.type === "auth_required");
+      } catch {
+        done(false);
+      }
+    };
+    p.onerror = p.onclose = () => done(false);
   }
 
   private onMessage(msg: any) {
@@ -177,17 +300,19 @@ class HaClient {
         this.ws?.send(JSON.stringify({ type: "auth", access_token: this.token }));
         break;
       case "auth_ok":
+        if (this.attemptTimer) clearTimeout(this.attemptTimer);
+        this.attemptTimer = null;
         this.authed = true;
         this.retry = 0;
         lastError.set("");
         activeUrl.set(this.bases[this.idx]);
         status.set("connected");
-        this.afterAuth();
+        if (this.ws) this.afterAuth(this.ws);
         break;
       case "auth_invalid":
         lastError.set(tn("ha.tokenInvalid"));
-        this.wanted = false;
-        this.teardown();
+        this.stop();
+        activeUrl.set("");
         status.set("auth_failed");
         break;
       case "result":
@@ -220,32 +345,46 @@ class HaClient {
     }
   }
 
-  private async afterAuth() {
+  private async afterAuth(ws: WebSocket) {
     try {
       await this.call({ type: "subscribe_events", event_type: "state_changed" });
       await this.call({ type: "subscribe_events", event_type: "entity_registry_updated" });
       const states = await this.call<any[]>({ type: "get_states" });
+      if (this.ws !== ws) return;
       const map: Record<string, HaEntity> = {};
       for (const s of states) {
         map[s.entity_id] = { entity_id: s.entity_id, state: s.state, attributes: s.attributes };
       }
       entities.set(map);
-
-      this.pingTimer = setInterval(async () => {
-        try {
-          await Promise.race([
-            this.call({ type: "ping" }),
-            new Promise((_, rej) => setTimeout(() => rej(new Error(tn("ha.pingTimeout"))), 10000)),
-          ]);
-        } catch {
-          this.teardown();
-          this.scheduleRetry();
-        }
-      }, 30000);
     } catch (e) {
-      lastError.set(String(e));
+      // Soket bu arada kapandıysa yeniden deneme zaten kuruldu
+      if (this.ws !== ws) return;
+      // İlk veriler alınamadıysa "bağlı" görünüp boş kalmasın: kapatıp yeniden dene
+      lastError.set(e instanceof Error ? e.message : String(e));
+      this.fail(ws);
       return;
     }
+
+    this.pingTimer = setInterval(async () => {
+      if (this.ws !== ws) return;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          this.call({ type: "ping" }),
+          new Promise((_, rej) => {
+            timer = setTimeout(() => rej(new Error(tn("ha.pingTimeout"))), PING_TIMEOUT_MS);
+          }),
+        ]);
+      } catch (e) {
+        if (this.ws !== ws) return; // bağlantı zaten kapandı, yeniden deneme kuruldu
+        lastError.set(e instanceof Error ? e.message : String(e));
+        this.fail(ws);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }, PING_EVERY_MS);
+    this.startProbe();
+
     try {
       this.onReady?.();
     } catch (e) {
@@ -291,3 +430,9 @@ class HaClient {
 }
 
 export const ha = new HaClient();
+
+// Ağ geri gelince ya da pencere öne gelince geri sayımı beklemeden yeniden dene
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => ha.kick());
+  window.addEventListener("focus", () => ha.kick());
+}

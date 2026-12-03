@@ -1,9 +1,5 @@
 import { get } from "svelte/store";
-import {
-  isPermissionGranted,
-  requestPermission,
-  sendNotification,
-} from "@tauri-apps/plugin-notification";
+import { invoke } from "@tauri-apps/api/core";
 import { ha, entities, lastError } from "./ha";
 import { tn } from "./i18n/core";
 import type { HaEntity } from "./ha";
@@ -54,12 +50,38 @@ export function setWhenType(id: string, type: RuleWhen["type"]) {
 
 // ---------- bildirim gönderme ----------
 
+// HA mesajları Markdown ve HTML içerebilir (ör. Sonoff: <a href="...">Debug page</a>).
+// Windows bildirimi düz metin gösterir: etiketleri ve işaretleri atıp okunur metni bırakır.
+export function toPlain(input: string, max = 400): string {
+  let s = String(input ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1") // markdown resim
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1") // markdown bağlantı
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6]|tr)\s*>/gi, "\n");
+  if (/[<&]/.test(s)) {
+    // DOMParser betik çalıştırmaz; etiketleri atar ve &amp; gibi karakter kodlarını çözer
+    try {
+      s = new DOMParser().parseFromString(s, "text/html").body.textContent ?? s;
+    } catch {
+      s = s.replace(/<\/?[a-z][^>]*>/gi, "");
+    }
+  }
+  s = s
+    .replace(/(\*\*|__|~~|`)/g, "") // kalın, üstü çizili, kod
+    .replace(/(^|[\s(])[*_]([^*_\n]+)[*_](?=[\s).,!?:;]|$)/g, "$1$2") // italik
+    .replace(/^[ \t]*(#{1,6}|>+|[-*+])[ \t]+/gm, "") // başlık, alıntı, liste işaretleri
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return s.length > max ? s.slice(0, max - 1).trimEnd() + "…" : s;
+}
+
 export async function notify(title: string, body: string) {
   try {
-    let ok = await isPermissionGranted();
-    if (!ok) ok = (await requestPermission()) === "granted";
-    // Windows'ta sound verilmezse bildirim sessiz gelir; "Default" sistem bildirim sesini çalar
-    if (ok) sendNotification({ title: title || "HA Desk", body, sound: "Default" });
+    // Kendi bildirim kimliğimizle (HA Desk adı ve ikonu) gösterilir; bkz. lib.rs show_toast
+    await invoke("show_toast", { title: title || "HA Desk", body });
   } catch (e) {
     console.error("Bildirim gönderilemedi", e);
     lastError.set(tn("notify.sendFail", { err: String(e) }));

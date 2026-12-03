@@ -184,6 +184,86 @@ fn delete_token() -> Result<(), String> {
     }
 }
 
+// ---------- Windows bildirimleri ----------
+
+// Bildirimin hangi uygulamadan geldiğini Windows, AppUserModelID'den anlar. Kimliği kayıt
+// defterine ad ve ikonla yazınca bildirimler kurulum gerekmeden "HA Desk" olarak görünür.
+// (tauri-plugin-notification, exe target/release içindeyse PowerShell kimliğini kullanıyordu.)
+fn register_toast_identity(app: &AppHandle) -> Result<(), String> {
+    let id = &app.config().identifier;
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let icon = dir.join("notify-icon.png");
+    fs::write(&icon, include_bytes!("../icons/128x128.png")).map_err(|e| e.to_string())?;
+    let key = windows_registry::CURRENT_USER
+        .create(format!(r"Software\Classes\AppUserModelId\{id}"))
+        .map_err(|e| e.to_string())?;
+    key.set_string("DisplayName", "HA Desk")
+        .map_err(|e| e.to_string())?;
+    key.set_string("IconUri", icon.to_string_lossy())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// Bildirimi gösterir; tıklanırsa ana popup açılır. Bildirim ekranda durduğu sürece
+// (tıklama olayı gelebilsin diye) kendi iş parçacığında yaşar.
+#[tauri::command]
+async fn show_toast(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    use std::sync::mpsc;
+    use tauri_winrt_notification::Toast;
+
+    let id = app.config().identifier.clone();
+    let (shown_tx, shown_rx) = mpsc::channel::<Result<(), String>>();
+    std::thread::spawn(move || {
+        let (tx, rx) = mpsc::channel::<bool>();
+        let tx2 = tx.clone();
+        let mut toast = Toast::new(&id).title(&title);
+        if !body.is_empty() {
+            toast = toast.text1(&body);
+        }
+        let toast = toast
+            .on_activated(move |_| {
+                let _ = tx.send(true);
+                Ok(())
+            })
+            .on_dismissed(move |_| {
+                let _ = tx2.send(false);
+                Ok(())
+            });
+        let res = toast.show().map_err(|e| e.to_string());
+        let ok = res.is_ok();
+        let _ = shown_tx.send(res);
+        if !ok {
+            return;
+        }
+        if let Ok(true) = rx.recv_timeout(Duration::from_secs(120)) {
+            if let Some(w) = app.get_webview_window("main") {
+                show_popup(&w, false);
+            }
+        }
+    });
+    shown_rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|e| e.to_string())?
+}
+
+// "Windows ile başlat" açıksa kayıttaki yol bu exe'ye güncellenir. Önce geliştirme
+// sürümünde açılıp sonra kurulunca, açılışta hâlâ eski target/release exe'si başlıyordu.
+// Geliştirme klasöründen çalışırken dokunulmaz (kurulu sürümün kaydını ezmesin).
+fn refresh_autostart_path(app: &AppHandle) {
+    use tauri_plugin_autostart::ManagerExt;
+    let dev = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_lowercase().contains(r"\target\"))
+        .unwrap_or(true);
+    if dev {
+        return;
+    }
+    let al = app.autolaunch();
+    if al.is_enabled().unwrap_or(false) {
+        let _ = al.enable();
+    }
+}
+
 // ---------- Popup ve palet ----------
 
 #[tauri::command]
@@ -247,7 +327,6 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             load_config,
             save_config,
@@ -258,7 +337,8 @@ pub fn run() {
             toggle_palette,
             hide_palette,
             set_pinned,
-            open_url
+            open_url,
+            show_toast
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) => {
@@ -277,6 +357,11 @@ pub fn run() {
             _ => {}
         })
         .setup(|app| {
+            if let Err(e) = register_toast_identity(app.handle()) {
+                eprintln!("Bildirim kimliği kaydedilemedi: {e}");
+            }
+            refresh_autostart_path(app.handle());
+
             // Komut paleti: açılışta gizli oluşturulur, kısayolla anında görünür
             tauri::WebviewWindowBuilder::new(
                 app,
